@@ -221,7 +221,9 @@ def ascat(jget, now):
         # longitude convention: try -180..180 first, then 0..360
         alt = "[(10.0)]" if "altitude" in dims else ""
         for lon0, lon1 in ((-81.5, -78.5), (278.5, 281.5)):
-            q = f"{u}[(last)]{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})],{v}[(last)]{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})]"
+            t0 = (now - timedelta(hours=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            tq = f"[({t0}):1:(last)]" if "4hr" in ds else "[(last)]"
+            q = f"{u}{tq}{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})],{v}{tq}{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})]"
             js = jget(f"{base}.json?{q}")
             if not js:
                 why.append(f"{ds}: query failed lon {lon0}"); continue
@@ -236,8 +238,9 @@ def ascat(jget, now):
                 lo = lo - 360 if lo > 180 else lo
                 pts.append((la, lo, float(uu), float(vv), rec.get("time")))
             if not pts:
-                continue
-            t = pts[0][4]
+                why.append(f"{ds}: no cells over Miami"); break
+            t = max(p[4] for p in pts if p[4])                 # newest pass that covered us
+            pts = [p for p in pts if p[4] == t]
             age_h = (now - datetime.fromisoformat(t.replace("Z", "+00:00"))).total_seconds() / 3600 if t else None
             # upwind Atlantic box east of the bay + nearest cells to the race area
             east = [p for p in pts if p[1] > -80.1 and abs(p[0] - SPOT[0]) <= 0.8]
