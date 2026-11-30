@@ -211,12 +211,13 @@ def ascat(jget, now):
             why.append(f"{ds}: no info"); continue
         rows = info["table"]["rows"]
         vars_ = [r[1] for r in rows if r[0] == "variable"]
-        u = next((v for v in vars_ if v in ("eastward_wind", "x_wind", "u_wind")), None)
-        v = next((v for v in vars_ if v in ("northward_wind", "y_wind", "v_wind")), None)
+        isw = lambda x: "wind" in x.lower() or x.lower() in ("uwnd", "vwnd", "u10", "v10")
+        u = next((x for x in vars_ if isw(x) and re.search(r"(^u|east|x_|_u$|uwnd|u10)", x.lower()) and "stress" not in x), None)
+        v = next((x for x in vars_ if isw(x) and re.search(r"(^v|north|y_|_v$|vwnd|v10)", x.lower()) and "stress" not in x), None)
         dims = [r[1] for r in rows if r[0] == "dimension"]
         lonmax = next((float(r[4]) for r in rows if r[1] == "longitude" and r[2] == "actual_range"), None) if False else None
         if not u or not v:
-            why.append(f"{ds}: vars {vars_[:8]}"); continue
+            why.append(f"{ds}: vars {vars_}"); continue
         # longitude convention: try -180..180 first, then 0..360
         alt = "[(10.0)]" if "altitude" in dims else ""
         for lon0, lon1 in ((-81.5, -78.5), (278.5, 281.5)):
