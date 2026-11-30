@@ -541,6 +541,15 @@ def check_alerts(vk, air, sky, sb):
         if west >= 8:
             fire("storm_west", "Storms building to the west", f"{west} lightning flashes to the W/SW/NW within 80 nm in "
                  f"{lt['minutes']} min - watch for outflow / big shift", "cloud_with_lightning", "high", minutes=90)
+    rr = (sky or {}).get("radar_rain") or {}
+    if rr.get("ok") and rr.get("nearest_heavy_nm") is not None and rr["nearest_heavy_nm"] <= 12:
+        fire("rain", f"Heavy rain {rr['nearest_heavy_nm']} nm {rr.get('nearest_heavy_from', '')}",
+             "Miami radar shows a heavy cell close to the bay - expect a big puff/shift ahead of it, then a hole", "umbrella", "high", minutes=45)
+    for c in ((sky or {}).get("storm_cells") or {}).get("cells", []):
+        if c.get("eta_min") and c["eta_min"] <= 45 and (c.get("max_dbz") or 0) >= 45:
+            fire("cell", f"Storm cell reaching the bay in ~{c['eta_min']} min", f"{c['dist_nm']} nm {c['from']}, {c['max_dbz']} dBZ, "
+                 f"moving {c.get('kt')} kt", "cloud_with_lightning_and_rain", "urgent", minutes=45)
+            break
     # morning heads-up for today's sea breeze (once per day, 8-9 am)
     if 8 <= hl <= 9 and sb and cool("sb_outlook", 20 * 60):
         today = (NOW - timedelta(hours=5)).date().isoformat()

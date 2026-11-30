@@ -125,7 +125,7 @@ details summary{cursor:pointer;color:var(--dim);min-height:32px}
   </section>
 
   <section class="grid2">
-    <div class="card"><h2>Satellite &amp; lightning</h2><div id="sat"></div></div>
+    <div class="card"><h2>Satellite, radar &amp; lightning</h2><div id="sat"></div></div>
     <div class="card"><h2>Sea breeze</h2><div id="sb"></div></div>
   </section>
 
@@ -268,7 +268,7 @@ async function gather() {
   all.filter(s => s.km <= 55 && s.last.kt != null).forEach(s => st.push(s));
   return {stations: st, region: all};
 }
-const fresh = (r, m = 40) => r && r.t && (Date.now() - r.t) / 60000 <= m;
+const fresh = (r, m = 40) => r && r.t && (Date.now() - r.t) / 60000 <= (r.maxAge || m);
 
 // ---------- SkyNow core (same logic as skynow.py)
 function spotWind(st) {
@@ -455,12 +455,19 @@ async function refresh() {
   const vk = windSeries(vkW), air = valSeries(vkA), wat = valSeries(vkWt), pres = valSeries(vkP);
   S.measured = measured(vk); S.vk_trend = vk.map(r => ({t: r.t.toISOString(), kt: r.kt, dir: r.dir, gust: r.gust}));
   S.alerts = alerts(vk); if (vk.length) logVK(vk);
-  const st = G.stations.slice(); if (vk.length) st.push({src: "NOS", id: VK.id, name: "Virginia Key", lat: VK.lat, lon: VK.lon, km: hav(SPOT.lat, SPOT.lon, VK.lat, VK.lon), last: vk[vk.length-1]});
+  const st = G.stations.slice();
+  ((CS && CS.ndbc && CS.ndbc.stations) || []).forEach(x => { if (x.id === "VAKF1" || x.kt == null) return;
+    st.push({src: "NDBC", id: x.id, name: x.name, lat: x.lat, lon: x.lon, km: hav(SPOT.lat, SPOT.lon, x.lat, x.lon),
+      last: {t: new Date(x.t), kt: x.kt, dir: x.dir, gust: x.gust, maxAge: 75}}); });
+  if (vk.length) st.push({src: "NOS", id: VK.id, name: "Virginia Key", lat: VK.lat, lon: VK.lon, km: hav(SPOT.lat, SPOT.lon, VK.lat, VK.lon), last: vk[vk.length-1]});
   const base = spotWind(st);
   const hr = aux && (Array.isArray(aux) ? aux[0] : aux).hourly, nowI = hr ? hr.time.reduce((b, t, i) => Math.abs(new Date(t + "Z") - Date.now()) < Math.abs(new Date(hr.time[b] + "Z") - Date.now()) ? i : b, 0) : null;
+  const RW = CS && CS.radar_wind && CS.radar_wind.ok && ageMin(CS.radar_wind.time) <= 30 ? CS.radar_wind : null;
+  const radarTop = RW ? RW.levels.filter(l => l.fit_err_kt <= 10).slice(-1)[0] || null : null;
   const satS = CS && CS.steering && CS.steering.ok && CS.steering.age_min != null && ageMin(CS.steering.time) <= 75 ? CS.steering : null;
   const aloft = satS ? {kt: satS.kt, dir: satS.dir, src: `satellite: low clouds tracked by GOES-East (${satS.n} clouds, ${Math.round(ageMin(satS.time))} min old)`, sat: true}
-    : hr && fin(hr.wind_speed_850hPa[nowI]) ? {kt: hr.wind_speed_850hPa[nowI], dir: hr.wind_direction_850hPa[nowI], src: "model wind at ~5,000 ft (cloud level) - satellite had no low clouds to track"} : null;
+    : radarTop ? {kt: radarTop.kt, dir: radarTop.dir, src: `Miami Doppler radar: wind measured at ~${radarTop.height_ft.toLocaleString()} ft (${Math.round(ageMin(CS.radar_wind.time))} min old)`, radar: true}
+    : hr && fin(hr.wind_speed_850hPa[nowI]) ? {kt: hr.wind_speed_850hPa[nowI], dir: hr.wind_direction_850hPa[nowI], src: "model wind at ~5,000 ft (cloud level) - no satellite or radar wind this cycle"} : null;
   const bl = hr && fin(hr.boundary_layer_height[nowI]) ? hr.boundary_layer_height[nowI] : null;
   if (base) {
     let cloudy = null, cloudSrc = "model";
@@ -471,7 +478,7 @@ async function refresh() {
       const arr = Array.isArray(cj) ? cj : cj ? [cj] : [];
       const vals = arr.map(x => { const h = x.hourly; if (!h) return null; const i = h.time.reduce((b, t, j) => Math.abs(new Date(t + "Z") - Date.now()) < Math.abs(new Date(h.time[b] + "Z") - Date.now()) ? j : b, 0); return fin(h.cloud_cover_low[i]) ? h.cloud_cover_low[i]/100 : null; }).filter(v => v != null);
       cloudy = vals.length ? mean(vals) : null; }
-    const cp = cloudPuffs(aloft, cloudy, base); if (cp) { cp.src_steer = aloft && aloft.sat ? "satellite" : "model"; cp.src_cloud = cloudSrc; }
+    const cp = cloudPuffs(aloft, cloudy, base); if (cp) { cp.src_steer = aloft && aloft.sat ? "satellite" : aloft && aloft.radar ? "radar" : "model"; cp.src_cloud = cloudSrc; }
     const gf = st.filter(s => fresh(s.last) && fin(s.last.gust) && s.last.kt > 0).map(s => s.last.gust / Math.max(s.last.kt, 3));
     const stab = {gust_factor: gf.length ? mean(gf) : null};
     if (pres.length > 3) { const last = pres[pres.length-1], old = pres.filter(r => last.t - r.t >= 2.5*3600e3).pop(); if (old) stab.pres_tend_3h = (last.v - old.v) / ((last.t - old.t)/3600e3)*3; }
@@ -687,13 +694,20 @@ function sat(){
   const c=(S.cloud||{}).sky||{}, st=c.steering||{}, cl=c.clouds||{}, lt=c.lightning||{}, L=[];
   if(!c.built_utc){$('sat').innerHTML='<div class="small">Cloud job data not reachable this refresh.</div>';return;}
   L.push(st.ok?`<p style="margin:0 0 8px"><b>Low clouds moving from ${f0(st.dir)}° ${esc(st.compass)} at ${f0(st.kt)} kt</b><br><span class="small">${st.n} clouds tracked by GOES-East (${esc(st.band)}), ${f0(ageM(st.time))} min old. This is the steering flow for the puffs.</span></p>`
-    :`<p style="margin:0 0 8px" class="small">Cloud motion: ${esc(st.why||'not available')} — using the model's cloud-level wind instead.</p>`);
+    :`<p style="margin:0 0 8px" class="small">Cloud motion: ${esc(st.why||'not available')} — using ${(c.radar_wind||{}).ok?'the Miami radar wind':'the model'} for the puff steering instead.</p>`);
   if(cl.ok){const up=cl.upwind_mean, q=cl.quadrants_40km||{};
     L.push(`<p style="margin:0 0 8px"><b>Cloud cover:</b> overhead ${f0((cl.overhead||0)*100)}%, upwind ${up==null?'--':f0(up*100)+'%'}<br><span class="small">25 nm out: N ${f0((q.N||0)*100)}% · E ${f0((q.E||0)*100)}% · S ${f0((q.S||0)*100)}% · W ${f0((q.W||0)*100)}% (satellite, ${f0(ageM(cl.time))} min old)</span></p>`);}
   if(lt.ok){L.push(lt.flashes_40km?`<p style="margin:0" class="bad"><b>LIGHTNING: ${lt.flashes_40km} flashes within 22 nm</b> in the last ${lt.minutes} min, nearest ${f1(lt.nearest_nm)} nm ${esc(lt.nearest_from||'')}</p>`
     :lt.flashes_150km?`<p style="margin:0" class="warnline"><b>Lightning ${lt.flashes_150km} flashes within 80 nm</b> (${Object.entries(lt.by_side||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(', ')}), none close</p>`
     :`<p style="margin:0"><span class="good">No lightning</span> within 80 nm in the last ${lt.minutes} min</p>`);}
-  L.push(`<div class="small">Satellite job ran ${f0(ageM(c.built_utc))} min ago (every ~10 min, works with your phone and PC off).</div>`);
+  const rw=c.radar_wind||{}, rr=c.radar_rain||{}, sc=(c.storm_cells||{}).cells||[], as=c.ascat||{};
+  if(rw.ok&&rw.levels&&rw.levels.length) L.push(`<p style="margin:8px 0"><b>Miami radar wind above the bay:</b> ${rw.levels.map(l=>`${l.height_ft.toLocaleString()} ft ${f0(l.kt)} kt ${esc(l.compass)}`).join(' · ')}<br><span class="small">measured by Doppler, ${f0(ageM(rw.time))} min old</span></p>`);
+  else if(rw.why) L.push(`<p class="small" style="margin:8px 0">Radar wind: ${esc(rw.why)}</p>`);
+  if(rr.ok) L.push(`<p style="margin:0 0 8px"><b>Radar rain:</b> ${rr.rain_within_40nm?`echoes within 40 nm, strongest ${f0(rr.max_dbz_40nm)} dBZ${rr.overhead_dbz?` · over the bay now ${f0(rr.overhead_dbz)} dBZ`:''}`:'<span class="good">none within 40 nm</span>'}${rr.nearest_heavy_nm!=null?`<br><span class="warnline"><b>Heavy rain ${f1(rr.nearest_heavy_nm)} nm ${esc(rr.nearest_heavy_from)}</b></span>`:''}<br><span class="small">light rain ≈ 25–35 dBZ, heavy ≥ 40, storms ≥ 50</span></p>`);
+  const sc2=sc.filter(x=>x.dist_nm<=60); if(sc2.length) L.push(`<p style="margin:0 0 8px"><b>Storm cells:</b> ${sc2.slice(0,4).map(x=>`${f0(x.dist_nm)} nm ${esc(x.from)} (${f0(x.max_dbz)} dBZ${x.eta_min?`, <b>reaches us ~${f0(x.eta_min)} min</b>`:''})`).join(' · ')}</p>`);
+  if(as.ok&&as.nearest) L.push(`<p style="margin:0 0 8px"><b>Ocean wind measured by satellite (EUMETSAT MetOp):</b> ${f0(as.nearest.kt)} kt ${esc(as.nearest.compass)} off Miami, Atlantic ${as.atlantic_upwind?f0(as.atlantic_upwind.kt)+' kt '+esc(as.atlantic_upwind.compass):'--'}<br><span class="small">last pass ${f0(as.age_h)} h ago — background only, passes are hours apart</span></p>`);
+  const nd=((c.ndbc||{}).stations||[]).filter(x=>x.id!=='VAKF1'); if(nd.length) L.push(`<p style="margin:0 0 8px"><b>Extra stations:</b> ${nd.map(x=>`${esc(x.name)} ${f0(x.kt)} kt ${cmp(x.dir)}`).join(' · ')} <span class="small">(NDBC, used for puffs)</span></p>`);
+  L.push(`<div class="small">Cloud job ran ${f0(ageM(c.built_utc))} min ago (every ~10 min, works with your phone and PC off).</div>`);
   $('sat').innerHTML=L.join('');
 }
 
@@ -772,7 +786,7 @@ function race(){
 function sources(){
   const m=S.measured||{}, e=S.errors||[];
   $('sources').innerHTML=`<p style="margin:0 0 6px">Virginia Key observation: ${dt(m.obs_utc)} &middot; collected: ${dt(S.collected_utc)} (took ${f0(S.took_s)} s) &middot; forecast issued: ${dt((S.forecast_vk||{}).issued_utc)} &middot; NWS zone updated: ${dt((S.nws||{}).zone_issued_utc)}</p>
-   <p style="margin:0 0 6px">Measured: NOAA CO-OPS 8723214. Estimate & predictions: NOAA met stations, airport stations (IEM), GOES-East satellite cloud motion, cloud cover and lightning (SkyNow cloud job), model wind aloft and mixed layer (Open-Meteo). Forecasts: Open-Meteo, NWS MFL. Everything is fetched by this phone; missing data is shown as missing, never as zero.</p>
+   <p style="margin:0 0 6px">Measured: NOAA CO-OPS 8723214. Estimate & predictions: NOAA met stations, NDBC stations, airport stations (IEM), GOES-East satellite cloud motion, cloud cover and lightning, Miami Doppler radar wind and rain, EUMETSAT MetOp ocean wind (SkyNow cloud job), model wind aloft and mixed layer (Open-Meteo). Forecasts: Open-Meteo, NWS MFL. Everything is fetched by this phone; missing data is shown as missing, never as zero.</p>
    <details${e.length?' open':''}><summary>Data feeds (${Object.values(S.feeds||{}).filter(v=>v==='ok').length} ok, ${e.length} problem${e.length===1?'':'s'})</summary>
    ${Object.entries(S.feeds||{}).map(([k,v])=>`<div>${v==='ok'?'\u2713':'\u2717'} ${esc(k)} ${v==='ok'?'':'<span class="warnline">'+esc(v)+'</span>'}</div>`).join('')}</details>`;
 }
@@ -783,7 +797,7 @@ function render(){ if(!S) return;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
 }
-const APP_VERSION='202611300444';
+const APP_VERSION='202611300502';
 async function checkUpdate(){   // new app version published? reload into it, no need to close the app
   try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
     if(v&&v!==APP_VERSION&&!busy){ let tried=null; try{tried=sessionStorage.getItem('sn_tried');}catch(e){} if(tried===v) return; try{sessionStorage.setItem('sn_tried',v);}catch(e){} $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
