@@ -71,6 +71,11 @@ th{color:var(--dim);font-weight:500}
 details summary{cursor:pointer;color:var(--dim);min-height:32px}
 .small{font-size:13px;color:var(--dim)}
 .warnline{color:var(--warn)}
+.race{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:10px}
+.rbox{background:var(--bg2);border-radius:12px;padding:12px}
+.rbox .num{font-size:30px;font-weight:700;line-height:1.05}
+.inp{font:600 18px "Barlow Condensed",system-ui,sans-serif;width:5.5em;padding:8px 10px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink);min-height:44px}
+.good{color:var(--ok)}.bad{color:var(--bad)}
 :focus-visible{outline:3px solid var(--mark);outline-offset:2px}
 @media(prefers-reduced-motion:no-preference){.needle{transition:transform .8s ease}}
 </style>
@@ -108,6 +113,20 @@ details summary{cursor:pointer;color:var(--dim);min-height:32px}
     <div class="lane" id="lane"></div>
     <div class="small">Your spot is the white edge on the left; markers show when each change reaches you (minutes). Estimates from upwind stations.</div>
     <ul class="list" id="puffs"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Race mode</h2>
+    <div class="row" style="margin-bottom:10px"><label class="lbl" for="axis">Windward mark bearing</label>
+      <input id="axis" class="inp" type="number" inputmode="numeric" min="0" max="359" placeholder="deg">
+      <button id="axisnow" class="rbtn" style="margin:0">Use wind now</button></div>
+    <div id="race" class="race"></div>
+    <div id="racenote" class="small" style="margin-top:8px"></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card"><h2>Satellite &amp; lightning</h2><div id="sat"></div></div>
+    <div class="card"><h2>Sea breeze</h2><div id="sb"></div></div>
   </section>
 
   <section class="grid2">
@@ -151,6 +170,11 @@ details summary{cursor:pointer;color:var(--dim);min-height:32px}
     <div class="card"><h2>Models side by side</h2><div id="models"></div>
       <div class="small">HRRR (3 km, short range) and ECMWF at Virginia Key. Shown separately, never blended.</div></div>
     <div class="card"><h2>NWS Biscayne Bay (AMZ630)</h2><div id="nws"></div></div>
+  </section>
+
+  <section class="grid2">
+    <div class="card"><h2>What SkyNow learned</h2><div id="learned"></div></div>
+    <div class="card"><h2>Alerts on your phone</h2><div id="push"></div></div>
   </section>
 
   <section class="card">
@@ -202,6 +226,18 @@ const qs = o => Object.entries(o).map(([k, v]) => k + "=" + encodeURIComponent(v
 const coops = (product, station, range = 3) => get(`NOAA ${station} ${product}`,
   "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter?" + qs({product, station, range, units: "english", time_zone: "gmt", format: "json", application: "SkyNow"}));
 const om = (name, params) => get(name, "https://api.open-meteo.com/v1/forecast?" + qs(params));
+const CLOUD = "https://raw.githubusercontent.com/rguaragna/SkyNow-/data/";
+const cloudFile = (name, file) => get(name, CLOUD + file + "?t=" + Math.floor(Date.now() / 300000));
+const S8 = ["N","NE","E","SE","S","SW","W","NW"], sec8 = d => S8[Math.round(((d % 360) + 360) % 360 / 45) % 8];
+const blockOf = h => h < 7 ? "night" : h < 12 ? "morning" : h < 18 ? "afternoon" : "evening";
+function applyBias(F, B) {                 // self-correction learned against Virginia Key
+  if (!F || !B || !B.table) return F;
+  F.rows.forEach(r => { if (r.kt == null || r.dir == null) return; const c = B.table[sec8(r.dir) + "|" + blockOf(+r.t.slice(11, 13))]; if (!c) return;
+    r.raw_kt = r.kt; r.raw_dir = r.dir; r.kt = +(r.kt*c.ratio).toFixed(1); r.dir = Math.round((r.dir + c.dir_off + 360) % 360);
+    if (r.gust != null) r.gust = +(r.gust*c.ratio).toFixed(1); });
+  let prev = null; F.rows.forEach(r => { r.chg = r.kt == null || prev == null ? null : +(r.kt - prev).toFixed(1); prev = r.kt; });
+  F.corrected = true; return F;
+}
 const tUTC = s => new Date(s.replace(" ", "T") + "Z");
 
 // ---------- stations
@@ -259,7 +295,7 @@ function puffs(st, base, cp) {
     const eta = along*NM/adv*60; if (eta > 60) return;
     const dkt = r.kt - base.kt, ddir = angd(r.dir, base.dir), rc = reach(along*NM, base.kt), arr = dkt*rc;
     if (Math.abs(arr) < 2 && Math.abs(ddir) < 10) return;
-    out.push({station: s.src + " " + s.id, eta_min: eta, dkt, arrive_dkt: arr, reach: rc, ddir, kt: r.kt, dir: r.dir, gust: r.gust, dist_nm: s.km*NM,
+    out.push({side_km: cross, station: s.src + " " + s.id, eta_min: eta, dkt, arrive_dkt: arr, reach: rc, ddir, kt: r.kt, dir: r.dir, gust: r.gust, dist_nm: s.km*NM,
       kind: arr >= 2 ? "PUFF" : arr <= -2 ? "LULL" : "SHIFT"}); });
   return out.sort((a, b) => a.eta_min - b.eta_min);
 }
@@ -404,28 +440,38 @@ async function nws() {
 async function refresh() {
   errors.length = 0; for (const k in feeds) delete feeds[k];
   const t0 = Date.now(), S = {refresh_min: 10, spot: SPOT};
-  const [vkW, vkA, vkWt, vkP, G, aux, fvk, fmia, M, N] = await Promise.all([
+  const [vkW, vkA, vkWt, vkP, G, aux, fvk, fmia, M, N, CS, CB, CSB, CA] = await Promise.all([
     coops("wind", VK.id, 3), coops("air_temperature", VK.id, 3), coops("water_temperature", VK.id, 3), coops("air_pressure", VK.id, 3),
     gather(),
     om("Model wind aloft / mixed layer", {latitude: SPOT.lat, longitude: SPOT.lon, forecast_days: 1, timezone: "UTC", wind_speed_unit: "kn",
        hourly: "wind_speed_850hPa,wind_direction_850hPa,boundary_layer_height,cloud_cover_low"}),
-    hourly10("10-day forecast Virginia Key", VK.lat, VK.lon), hourly10("10-day forecast Miami Intl", MIA.lat, MIA.lon), models(), nws()]);
+    hourly10("10-day forecast Virginia Key", VK.lat, VK.lon), hourly10("10-day forecast Miami Intl", MIA.lat, MIA.lon), models(), nws(),
+    cloudFile("Satellite + lightning (cloud job)", "sky.json"), cloudFile("Self-correction table (cloud job)", "bias.json"),
+    cloudFile("Sea-breeze outlook (cloud job)", "seabreeze.json"), cloudFile("Phone alerts (cloud job)", "alerts.json")]);
+  const ageMin = iso => iso ? (Date.now() - new Date(iso)) / 60000 : 1e9;
+  S.cloud = {sky: CS, bias: CB, seabreeze: CSB, alerts: CA, job_age_min: CS ? ageMin(CS.built_utc) : null};
+  if (CS && ageMin(CS.built_utc) > 45) { feeds["Satellite + lightning (cloud job)"] = `stale (${Math.round(ageMin(CS.built_utc))} min old)`; errors.push("cloud job data is stale"); }
+  applyBias(fvk, CB);
   const vk = windSeries(vkW), air = valSeries(vkA), wat = valSeries(vkWt), pres = valSeries(vkP);
   S.measured = measured(vk); S.vk_trend = vk.map(r => ({t: r.t.toISOString(), kt: r.kt, dir: r.dir, gust: r.gust}));
   S.alerts = alerts(vk); if (vk.length) logVK(vk);
   const st = G.stations.slice(); if (vk.length) st.push({src: "NOS", id: VK.id, name: "Virginia Key", lat: VK.lat, lon: VK.lon, km: hav(SPOT.lat, SPOT.lon, VK.lat, VK.lon), last: vk[vk.length-1]});
   const base = spotWind(st);
   const hr = aux && (Array.isArray(aux) ? aux[0] : aux).hourly, nowI = hr ? hr.time.reduce((b, t, i) => Math.abs(new Date(t + "Z") - Date.now()) < Math.abs(new Date(hr.time[b] + "Z") - Date.now()) ? i : b, 0) : null;
-  const aloft = hr && fin(hr.wind_speed_850hPa[nowI]) ? {kt: hr.wind_speed_850hPa[nowI], dir: hr.wind_direction_850hPa[nowI], src: "model wind at ~5,000 ft (cloud level)"} : null;
+  const satS = CS && CS.steering && CS.steering.ok && CS.steering.age_min != null && ageMin(CS.steering.time) <= 75 ? CS.steering : null;
+  const aloft = satS ? {kt: satS.kt, dir: satS.dir, src: `satellite: low clouds tracked by GOES-East (${satS.n} clouds, ${Math.round(ageMin(satS.time))} min old)`, sat: true}
+    : hr && fin(hr.wind_speed_850hPa[nowI]) ? {kt: hr.wind_speed_850hPa[nowI], dir: hr.wind_direction_850hPa[nowI], src: "model wind at ~5,000 ft (cloud level) - satellite had no low clouds to track"} : null;
   const bl = hr && fin(hr.boundary_layer_height[nowI]) ? hr.boundary_layer_height[nowI] : null;
   if (base) {
-    let cloudy = null;
-    if (base.dir != null) { const pts = [10, 20, 30].map(k => offset(SPOT.lat, SPOT.lon, base.dir, k));
+    let cloudy = null, cloudSrc = "model";
+    const satC = CS && CS.clouds && CS.clouds.ok && ageMin(CS.clouds.time) <= 45 && CS.clouds.upwind_mean != null ? CS.clouds : null;
+    if (satC) { cloudy = satC.upwind_mean; cloudSrc = "satellite"; }
+    else if (base.dir != null) { const pts = [10, 20, 30].map(k => offset(SPOT.lat, SPOT.lon, base.dir, k));
       const cj = await om("Low clouds upwind (model)", {latitude: pts.map(p => p[0].toFixed(3)).join(","), longitude: pts.map(p => p[1].toFixed(3)).join(","), forecast_days: 1, timezone: "UTC", hourly: "cloud_cover_low"});
       const arr = Array.isArray(cj) ? cj : cj ? [cj] : [];
       const vals = arr.map(x => { const h = x.hourly; if (!h) return null; const i = h.time.reduce((b, t, j) => Math.abs(new Date(t + "Z") - Date.now()) < Math.abs(new Date(h.time[b] + "Z") - Date.now()) ? j : b, 0); return fin(h.cloud_cover_low[i]) ? h.cloud_cover_low[i]/100 : null; }).filter(v => v != null);
       cloudy = vals.length ? mean(vals) : null; }
-    const cp = cloudPuffs(aloft, cloudy, base);
+    const cp = cloudPuffs(aloft, cloudy, base); if (cp) { cp.src_steer = aloft && aloft.sat ? "satellite" : "model"; cp.src_cloud = cloudSrc; }
     const gf = st.filter(s => fresh(s.last) && fin(s.last.gust) && s.last.kt > 0).map(s => s.last.gust / Math.max(s.last.kt, 3));
     const stab = {gust_factor: gf.length ? mean(gf) : null};
     if (pres.length > 3) { const last = pres[pres.length-1], old = pres.filter(r => last.t - r.t >= 2.5*3600e3).pop(); if (old) stab.pres_tend_3h = (last.v - old.v) / ((last.t - old.t)/3600e3)*3; }
@@ -517,7 +563,7 @@ function hero(){
   if(e){ $('e-kt').textContent=f1(e.kt); $('e-dir').textContent=`${f0(e.dir)}° ${cmp(e.dir)}${sk.dir_pm?' ±'+f0(sk.dir_pm)+'°':''}`;
     $('e-from').textContent=`blend of ${e.n} nearby stations${e.gust?`, gusts to ${f0(e.gust)} kt`:''}`;}
   const np=sk.cloud_puffs;
-  $('nextpuff').innerHTML=np?`<span class="k-PUFF" style="font-weight:600">Next puffs from ~${f0(np.next_dir)}° ${cmp(np.next_dir)}</span> <span class="small">(${np.shift>0?'veer':'back'} ${f0(Math.abs(np.shift))}° &middot; cloud-level wind from ${f0(np.cloud_dir)}° at ${f0(np.cloud_kt)} kt, ${f0((np.cloudy||0)*100)}% low cloud upwind, model)</span>`
+  $('nextpuff').innerHTML=np?`<span class="k-PUFF" style="font-weight:600">Next puffs from ~${f0(np.next_dir)}° ${cmp(np.next_dir)}</span> <span class="small">(${np.shift>0?'veer':'back'} ${f0(Math.abs(np.shift))}° &middot; cloud-level wind from ${f0(np.cloud_dir)}° at ${f0(np.cloud_kt)} kt (${esc(np.src_steer||'model')}), ${f0((np.cloudy||0)*100)}% cloud upwind (${esc(np.src_cloud||'model')}))</span>`
     :'<span class="small">Next-puff direction appears when there is low cloud upwind (25%+).</span>';
   const al=S.alerts||[]; $('alert').style.display=al.length?'block':'none'; $('alert').textContent=al.map(a=>`${a.text} (${tm(a.utc)})`).join(' • ');
 }
@@ -584,7 +630,7 @@ function forecast(){
   if(view==='24'){
     const nx=rows.filter(r=>new Date(r.t+':00'+OFF)>=now-3600e3).slice(0,24);
     $('fc').innerHTML=`<div class="scroll"><div class="strip">${nx.map(r=>`<div class="hr"><div>${new Date(r.t+':00'+OFF).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}</div>${arrow(r.dir)}<span class="num">${f0(r.kt)}</span><div>g${f0(r.gust)}</div><div class="small">${cmp(r.dir)}</div><div class="small">${r.chg==null?'':(r.chg>0?'+':'')+f1(r.chg)}</div></div>`).join('')}</div></div>
-      <div class="small">Hourly at ${loc==='vk'?'Virginia Key':'Miami Intl'}: arrow = where the wind blows to, big number = knots, g = gust, bottom = change from the hour before. Issued ${tm(F.issued_utc)}.</div>`;
+      <div class="small">Hourly at ${loc==='vk'?'Virginia Key':'Miami Intl'}: arrow = where the wind blows to, big number = knots, g = gust, bottom = change from the hour before. Issued ${tm(F.issued_utc)}.${F.corrected?' Corrected with what SkyNow learned.':''}</div>`;
   } else {
     const RATE={ENE:['steady, organized puffs','good'],NE:['steady, high-pressure air','good'],NNE:['steady','good'],N:['post-frontal, gusty early','ok'],
       E:['trade wind, patchy puffs under clouds','ok'],ESE:['sails differently from E','ok'],SE:['sea breeze / tropical, afternoon build','ok'],SSE:['moist, showers possible','ok'],
@@ -606,9 +652,11 @@ function forecast(){
       return `<details class="day"><summary><span class="dname">${lbl}</span><span class="dwind num">${f0(Math.min(...ks))}–${f0(Math.max(...ks))} kt</span>${arrow(pd,22)}<span class="dcmp">${name}</span><span class="small">g${f0(gmax)} · rain ${f0(rain)}%</span></summary>
         <div class="dbody"><div style="color:${COL[grade]||'var(--ink)'}"><b>${name}:</b> ${esc(note)}</div>
         ${Math.abs(swing)>=20?`<div class="small">Wind ${swing>0?'veers':'backs'} ~${f0(Math.abs(swing))}° from morning to afternoon${swing>0&&pd>60&&pd<160?' (sea breeze filling in)':''}</div>`:''}
-        ${bw?`<div><b>Best racing window:</b> ${bw}</div>`:''}<div class="small">Confidence: ${conf}</div>
+        ${bw?`<div><b>Best racing window:</b> ${bw}</div>`:''}
+        ${(()=>{const x=(((S.cloud||{}).seabreeze||{}).days||[]).find(y=>y.date===k); return x?`<div><b>Sea breeze:</b> ${x.onset_local_hour?`~${x.onset_local_hour%12||12}${x.onset_local_hour>=12?'pm':'am'} from ${esc(x.compass)}, ${f0(x.kt)} kt`:'unlikely'} · fail risk ${esc(x.fail_risk)}</div>`:'';})()}
+        <div class="small">Confidence: ${conf}</div>
         <div class="scroll"><div class="strip">${hours.map(r=>`<div class="hr"><div>${new Date(r.t+':00'+OFF).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}</div>${arrow(r.dir)}<span class="num">${f0(r.kt)}</span><div>g${f0(r.gust)}</div><div class="small">${cmp(r.dir)}</div></div>`).join('')}</div></div></div></details>`;}).join('');
-    $('fc').innerHTML=cards+`<div class="small">Daytime racing hours (9am–6pm). Tap a day for hour-by-hour, regime and best window. Issued ${tm(F.issued_utc)}.</div>`;
+    $('fc').innerHTML=cards+`<div class="small">Daytime racing hours (9am–6pm). Tap a day for hour-by-hour, regime, sea breeze and best window. Issued ${tm(F.issued_utc)}.${F.corrected?' Corrected with what SkyNow learned at Virginia Key.':''}</div>`;
   }
 }
 
@@ -632,16 +680,105 @@ function score(){
     <div class="small">${ch!=null&&hr>ch+10?'Beating chance so far.':'Not yet clearly better than chance — needs more graded predictions.'}</div>`;
 }
 
+const ageM=t=>t?(Date.now()-new Date(t))/60000:null;
+const hh=h=>h==null?'--':`${h%12||12}${h>=12?'pm':'am'}`;
+
+function sat(){
+  const c=(S.cloud||{}).sky||{}, st=c.steering||{}, cl=c.clouds||{}, lt=c.lightning||{}, L=[];
+  if(!c.built_utc){$('sat').innerHTML='<div class="small">Cloud job data not reachable this refresh.</div>';return;}
+  L.push(st.ok?`<p style="margin:0 0 8px"><b>Low clouds moving from ${f0(st.dir)}° ${esc(st.compass)} at ${f0(st.kt)} kt</b><br><span class="small">${st.n} clouds tracked by GOES-East (${esc(st.band)}), ${f0(ageM(st.time))} min old. This is the steering flow for the puffs.</span></p>`
+    :`<p style="margin:0 0 8px" class="small">Cloud motion: ${esc(st.why||'not available')} — using the model's cloud-level wind instead.</p>`);
+  if(cl.ok){const up=cl.upwind_mean, q=cl.quadrants_40km||{};
+    L.push(`<p style="margin:0 0 8px"><b>Cloud cover:</b> overhead ${f0((cl.overhead||0)*100)}%, upwind ${up==null?'--':f0(up*100)+'%'}<br><span class="small">25 nm out: N ${f0((q.N||0)*100)}% · E ${f0((q.E||0)*100)}% · S ${f0((q.S||0)*100)}% · W ${f0((q.W||0)*100)}% (satellite, ${f0(ageM(cl.time))} min old)</span></p>`);}
+  if(lt.ok){L.push(lt.flashes_40km?`<p style="margin:0" class="bad"><b>LIGHTNING: ${lt.flashes_40km} flashes within 22 nm</b> in the last ${lt.minutes} min, nearest ${f1(lt.nearest_nm)} nm ${esc(lt.nearest_from||'')}</p>`
+    :lt.flashes_150km?`<p style="margin:0" class="warnline"><b>Lightning ${lt.flashes_150km} flashes within 80 nm</b> (${Object.entries(lt.by_side||{}).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([k,v])=>k+' '+v).join(', ')}), none close</p>`
+    :`<p style="margin:0"><span class="good">No lightning</span> within 80 nm in the last ${lt.minutes} min</p>`);}
+  L.push(`<div class="small">Satellite job ran ${f0(ageM(c.built_utc))} min ago (every ~10 min, works with your phone and PC off).</div>`);
+  $('sat').innerHTML=L.join('');
+}
+
+function sbcard(){
+  const sb=(S.cloud||{}).seabreeze, b=(S.skynow||{}).breeze;
+  if(!sb||!sb.days||!sb.days.length){$('sb').innerHTML=`<div class="small">Outlook not available.${b?' Now: '+esc(b.state):''}</div>`;return;}
+  const today=new Date().toLocaleDateString('en-CA',{timeZone:TZ}), d=sb.days.find(x=>x.date===today)||sb.days[0];
+  const rc={low:'good',medium:'warnline',high:'bad'}[d.fail_risk]||'';
+  $('sb').innerHTML=`${b?`<p style="margin:0 0 6px"><b>Right now:</b> ${esc(b.state)}</p>`:''}
+    <p style="margin:0 0 6px"><b>${d.date===today?'Today':esc(d.date)}:</b> ${d.onset_local_hour?`fills in ~<b>${hh(d.onset_local_hour)}</b> from <b>${esc(d.compass)}</b>, ${f0(d.kt)} kt (up to ${f0(d.max_kt)})`:'no clear sea breeze expected'} · fail risk <b class="${rc}">${esc(d.fail_risk)}</b></p>
+    ${d.notes.map(n=>`<div class="small">• ${esc(n)}</div>`).join('')}
+    <details style="margin-top:6px"><summary>Next days</summary>${sb.days.filter(x=>x.date>today).map(x=>`<div style="padding:4px 0;border-top:1px solid var(--line)"><b>${new Date(x.date+'T12:00:00').toLocaleDateString('en-US',{weekday:'short',month:'short',day:'numeric'})}</b> ${x.onset_local_hour?`~${hh(x.onset_local_hour)} ${esc(x.compass)} ${f0(x.kt)} kt`:'unlikely'} · risk <span class="${{low:'good',medium:'warnline',high:'bad'}[x.fail_risk]||''}">${esc(x.fail_risk)}</span></div>`).join('')}</details>
+    <div class="small" style="margin-top:6px">From the gradient wind (~2,500 ft), land vs water temperature, storms and the model's afternoon turn${sb.corrected?', corrected with what SkyNow learned':''}.</div>`;
+}
+
+function learned(){
+  const B=(S.cloud||{}).bias;
+  if(!B||!B.table){$('learned').innerHTML='<div class="small">Learning table not available yet.</div>';return;}
+  $('learned').innerHTML=`<p style="margin:0 0 6px">Compared the forecast with what Virginia Key actually measured over the last ${B.days} days (${B.pairs} hours). The 10-day forecast for Virginia Key is now <b>corrected</b> with this.</p>
+    ${(B.lessons||[]).slice(0,6).map(l=>`<div style="padding:3px 0">• ${esc(l)}</div>`).join('')||'<div class="small">No big, consistent errors found.</div>'}
+    <div class="small" style="margin-top:6px">Rebuilt daily. Note: Virginia Key is partly sheltered from N–NW wind, so the race area can be windier than the pier in those directions.</div>`;
+}
+
+function pushcard(){
+  const A=(S.cloud||{}).alerts||{}, topic='skynow-2dbcb38510', rec=(A.recent||[]).slice(0,5);
+  $('push').innerHTML=`<p style="margin:0 0 6px">Get alerts even with SkyNow closed: <b>15 kt</b>, <b>45° shift</b>, <b>lightning within 22 nm</b>, <b>storms building west</b>, <b>sea breeze arriving</b>, plus a morning sea-breeze heads-up.</p>
+    <ol style="margin:0 0 8px;padding-left:20px"><li>Install the free <b>ntfy</b> app (App Store / Google Play)</li><li>Tap <b>+</b> and subscribe to <b>${topic}</b></li></ol>
+    <a class="rbtn" style="margin:0;display:inline-block;text-decoration:none" href="https://ntfy.sh/${topic}">Open alert channel</a>
+    <div style="margin-top:8px">${rec.length?rec.map(a=>`<div class="small">• ${dt(a.utc)} — ${esc(a.title)}: ${esc(a.text)}</div>`).join(''):'<div class="small">No alerts sent yet.</div>'}</div>`;
+}
+
+// ---------- race mode
+function axisGet(){ try{const v=localStorage.getItem('sn_axis'); return v==null||v===''?null:+v;}catch(e){return null;} }
+function axisSet(v){ try{localStorage.setItem('sn_axis', v==null?'':String(Math.round((v%360+360)%360)));}catch(e){} }
+const ang=(a,b)=>((a-b+540)%360)-180;
+const cm=ds=>{let x=0,y=0;ds.forEach(d=>{x+=Math.sin(d*Math.PI/180);y+=Math.cos(d*Math.PI/180);});return (Math.atan2(x,y)*180/Math.PI+360)%360;};
+function phaseFit(d,per){ // least-squares sinusoid at the oscillation period -> minutes to next right / left extreme
+  if(d.length<8||!per) return null; const t0=+new Date(d[0].t), tm=d.map(r=>(new Date(r.t)-t0)/60000), m=cm(d.map(r=>r.dir));
+  const y=d.map(r=>ang(r.dir,m)), w=2*Math.PI/per; let a=0,b=0,cc=0,ss=0,cs=0;
+  tm.forEach((t,i)=>{const c=Math.cos(w*t),s=Math.sin(w*t);a+=y[i]*c;b+=y[i]*s;cc+=c*c;ss+=s*s;cs+=c*s;});
+  const det=cc*ss-cs*cs; if(!det) return null; const A=(a*ss-b*cs)/det, B=(b*cc-a*cs)/det, amp=Math.hypot(A,B), ph=Math.atan2(B,A);
+  const now=tm[tm.length-1]; const next=k=>{let t=(ph+2*Math.PI*k)/w; while(t<=now) t+=per; return t-now;};
+  return {amp, toRight:next(0), toLeft:next(0.5), now:A*Math.cos(w*now)+B*Math.sin(w*now)};
+}
+function race(){
+  const sk=S.skynow||{}, d=(S.vk_trend||[]).filter(r=>r.dir!=null&&r.kt!=null), box=$('race');
+  if(d.length<6){box.innerHTML='<div class="small">Need live wind data.</div>';return;}
+  const tl=+new Date(d[d.length-1].t), last60=d.filter(r=>tl-new Date(r.t)<=60*60000), last10=d.filter(r=>tl-new Date(r.t)<=10*60000);
+  const mean=cm(last60.map(r=>r.dir)), now=cm(last10.map(r=>r.dir)), dev=ang(now,mean);
+  let axis=axisGet(); if(axis==null) axis=Math.round(mean); $('axis').value=axis;
+  const name=cmp(now), o=sk.osc, ph=o&&o.strength>.2?phaseFit(last60,o.period_min):null;
+  // expected shift over the next ~30 min (deg, + = veer/right)
+  const parts=[]; let exp=0;
+  if(sk.trend&&sk.trend.dir_change){const v=sk.trend.dir_change*(30/sk.trend.minutes)*0.6; exp+=v; parts.push(`trend ${v>0?'+':''}${f0(v)}°`);}
+  const F=(S.forecast_vk||{}).rows||[], OFF=(S.forecast_vk||{}).off||'-05:00', nowi=F.findIndex(r=>new Date(r.t+':00'+OFF)>=Date.now()-1800e3);
+  if(nowi>=0&&F[nowi+2]&&F[nowi].dir!=null&&F[nowi+2].dir!=null){const v=ang(F[nowi+2].dir,F[nowi].dir)/4; exp+=v; parts.push(`forecast ${v>0?'+':''}${f0(v)}°`);}
+  if(sk.cloud_puffs){const v=sk.cloud_puffs.shift*0.5; exp+=v; parts.push(`clouds ${v>0?'+':''}${f0(v)}° (${esc(sk.cloud_puffs.src_steer)})`);}
+  const pf=(sk.puffs||[]).filter(p=>p.eta_min<=30&&p.kind!=='LULL'); let pr=0,pl=0; pf.forEach(p=>{const w=Math.max(0,p.arrive_dkt||0)+(p.kind==='SHIFT'?1:0); if((p.side_km||0)>0) pr+=w; else pl+=w;});
+  const side=exp>4?'RIGHT':exp<-4?'LEFT':null;
+  const lineAng=ang(now,axis), adv=100*Math.sin(Math.abs(lineAng)*Math.PI/180);
+  const lifted=dev>3?'STARBOARD':dev<-3?'PORT':null;   // right shift (veer) lifts starboard
+  const nnw=name==='NNW';
+  box.innerHTML=`<div class="rbox"><div class="lbl">Now vs last-hour mean</div><div class="num">${dev>0?'+':''}${f0(dev)}° <span style="font-size:18px">${dev>0?'right':dev<0?'left':''}</span></div>
+      <div>${lifted?`<b>${lifted} tack lifted</b> — ${lifted==='PORT'?'on starboard? tack':'on port? tack'}`:'At the mean: no tack signal'}</div><div class="small">mean ${f0(mean)}°, now ${f0(now)}° ${name}</div></div>
+    <div class="rbox"><div class="lbl">Oscillation</div>${o&&o.strength>.2?`<div class="num">${f0(o.period_min)} min</div><div>±${f0(o.amp_deg)}°</div>
+      ${ph?`<div>Next <b>right</b> swing in ~${f0(ph.toRight)} min, <b>left</b> in ~${f0(ph.toLeft)} min</div>`:''}`:'<div class="num">none</div><div class="small">No clean oscillation now — wind is drifting or random.</div>'}</div>
+    <div class="rbox"><div class="lbl">Favored side (next ~30 min)</div><div class="num ${side?'good':''}">${side||'MIDDLE'}</div>
+      <div>${side?`Wind expected to ${side==='RIGHT'?'veer':'back'} ~${f0(Math.abs(exp))}° — get to the ${side.toLowerCase()} first`:'No persistent shift — play the oscillations, stay near the middle'}</div>
+      <div class="small">${parts.join(' · ')||'not enough data'}</div>${pr+pl>0?`<div class="small">Pressure coming: ${pr>pl?'more on the RIGHT':pl>pr?'more on the LEFT':'both sides'} (looking upwind)</div>`:''}</div>
+    <div class="rbox"><div class="lbl">Start line (square to ${f0(axis)}°)</div><div class="num">${Math.abs(lineAng)<3?'square':(lineAng>0?'BOAT end':'PIN end')}</div>
+      <div>${Math.abs(lineAng)<3?'No end favored':`favored by ${f0(Math.abs(lineAng))}° ≈ ${f0(adv)} m per 100 m of line (${f1(adv/4.7)} Snipe lengths)`}</div></div>`;
+  $('racenote').innerHTML=(nnw?'<span class="warnline">NNW: low predictability — trust what you see on the water over these numbers. </span>':'')+
+    'Set the bearing to the windward mark. Right/left = looking upwind. Lift/header uses the last 10 min vs the last hour at Virginia Key.';
+}
+
 function sources(){
   const m=S.measured||{}, e=S.errors||[];
   $('sources').innerHTML=`<p style="margin:0 0 6px">Virginia Key observation: ${dt(m.obs_utc)} &middot; collected: ${dt(S.collected_utc)} (took ${f0(S.took_s)} s) &middot; forecast issued: ${dt((S.forecast_vk||{}).issued_utc)} &middot; NWS zone updated: ${dt((S.nws||{}).zone_issued_utc)}</p>
-   <p style="margin:0 0 6px">Measured: NOAA CO-OPS 8723214. Estimate & predictions: NOAA met stations, airport stations (IEM), model wind aloft, low cloud and mixed layer (Open-Meteo). Forecasts: Open-Meteo, NWS MFL. Everything is fetched by this phone; missing data is shown as missing, never as zero.</p>
+   <p style="margin:0 0 6px">Measured: NOAA CO-OPS 8723214. Estimate & predictions: NOAA met stations, airport stations (IEM), GOES-East satellite cloud motion, cloud cover and lightning (SkyNow cloud job), model wind aloft and mixed layer (Open-Meteo). Forecasts: Open-Meteo, NWS MFL. Everything is fetched by this phone; missing data is shown as missing, never as zero.</p>
    <details${e.length?' open':''}><summary>Data feeds (${Object.values(S.feeds||{}).filter(v=>v==='ok').length} ok, ${e.length} problem${e.length===1?'':'s'})</summary>
    ${Object.entries(S.feeds||{}).map(([k,v])=>`<div>${v==='ok'?'\u2713':'\u2717'} ${esc(k)} ${v==='ok'?'':'<span class="warnline">'+esc(v)+'</span>'}</div>`).join('')}</details>`;
 }
 
 function render(){ if(!S) return;
-  for(const f of [dial,hero,course,regime,trend,aloft,forecast,models,score,sources]){try{f();}catch(err){console.error(f.name,err);}}
+  for(const f of [dial,hero,course,race,sat,sbcard,regime,trend,aloft,forecast,models,learned,pushcard,score,sources]){try{f();}catch(err){console.error(f.name,err);}}
   const age=S.collected_utc?(Date.now()-new Date(S.collected_utc))/60000:null;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
@@ -653,6 +790,9 @@ async function load(){ if(busy) return; busy=true; $('upd').textContent='refresh
   busy=false; }
 try{ const c=JSON.parse(localStorage.getItem('sn_last_state')||'null'); if(c){S=c; render(); $('upd').textContent='showing last refresh '+tm(c.collected_utc)+' - updating...';} }catch(e){}
 $('refresh').onclick=load;
+$('axis').onchange=e=>{const v=e.target.value; axisSet(v===''?null:+v); if(S) race();};
+$('axisnow').onclick=()=>{const d=(S&&S.vk_trend||[]).filter(r=>r.dir!=null); if(!d.length) return; const tl=+new Date(d[d.length-1].t);
+  axisSet(cm(d.filter(r=>tl-new Date(r.t)<=20*60000).map(r=>r.dir))); race();};
 const press=(on,off)=>{on.setAttribute('aria-pressed','true'); off.setAttribute('aria-pressed','false');};
 $('t24').onclick=()=>{view='24';press($('t24'),$('t10'));forecast();}; $('t10').onclick=()=>{view='10';press($('t10'),$('t24'));forecast();};
 $('tvk').onclick=()=>{loc='vk';press($('tvk'),$('tmia'));forecast();}; $('tmia').onclick=()=>{loc='mia';press($('tmia'),$('tvk'));forecast();};

@@ -199,7 +199,14 @@ def sat_steering(radius_km=150):
     if not ok.any():
         return {"ok": False, "why": "no tracked clouds near the bay", "time": kt.isoformat(), "band": band}
     low = ok & (pr >= 800)
-    sel = low if low.sum() >= 3 else ok
+    if low.sum() < 3:
+        low = ok & (pr >= 700)
+    if low.sum() < 3:                                    # only high cloud tracked: it doesn't steer puffs
+        hi = ok & np.isfinite(pr)
+        return {"ok": False, "why": "no low clouds tracked (only high cloud)" if hi.any() else "no low clouds tracked",
+                "time": kt.isoformat(), "band": "visible" if band == 2 else "infrared",
+                "age_min": round((NOW - kt).total_seconds() / 60)}
+    sel = low
     us = [uv(s * KT_PER_MS, d) for s, d in zip(spd[sel], dr[sel])]
     s, d = wind(float(np.mean([u for u, _ in us])), float(np.mean([v for _, v in us])))
     return {"ok": True, "kt": round(s, 1), "dir": round(d), "compass": compass(d), "n": int(sel.sum()),
@@ -389,7 +396,10 @@ def sea_breeze(bias):
     for i, t in enumerate(sea["time"]):
         days.setdefault(t[:10], []).append(i)
     out = []
+    today = (NOW - timedelta(hours=5)).date().isoformat()
     for day, idx in days.items():
+        if day < today:
+            continue
         H = {int(sea["time"][i][11:13]): i for i in idx}
         if not all(h in H for h in range(8, 19)):
             continue
@@ -438,15 +448,18 @@ def sea_breeze(bias):
             risk += 2; notes.append(f"land barely warmer than the water ({dT:+.0f}F): weak or no sea breeze")
         elif dT is not None and dT >= 6:
             notes.append(f"land {dT:.0f}F warmer than the water: strong sea-breeze push")
-        if gradient_off and gkt > 14:
+        light = gkt < 5
+        if light:
+            notes.append(f"almost no gradient wind ({gkt:.0f} kt): pure sea breeze, sets up late morning from {compass(pd_)}")
+        elif gradient_off and gkt > 14:
             risk += 2; notes.append(f"offshore gradient {gkt:.0f} kt from {compass(gdir)}: likely pinned at the beach / fails")
-        elif gradient_off and gkt > 8:
+        elif gradient_off and gkt > 8 and not light:
             risk += 1; notes.append(f"offshore gradient {gkt:.0f} kt from {compass(gdir)}: late, sharp arrival with a light patch before")
-        elif gradient_off:
+        elif gradient_off and not light:
             notes.append(f"light offshore gradient from {compass(gdir)}: classic sea breeze, sharp shift to {compass(pd_)}")
-        elif gradient_on:
+        elif gradient_on and not light:
             notes.append(f"onshore gradient {gkt:.0f} kt from {compass(gdir)}: sea breeze adds to it, {compass(pd_)} building through the afternoon")
-        if rain >= 50 or cape >= 1500:
+        if rain >= 60 or (rain >= 35 and cape >= 1500):
             risk += 1 if rain < 70 else 2
             notes.append(f"storms possible (rain {rain:.0f}%, CAPE {cape:.0f}): outflow can wipe it out")
         if cloud >= 75:
@@ -457,8 +470,8 @@ def sea_breeze(bias):
                 notes.append("model doesn't show the turn; estimated from the gradient")
             else:
                 risk += 1
-        if gradient_on and onset is None:
-            onset = 11
+        if (gradient_on or light) and onset is None:
+            onset = 11 if gradient_on else 12
         risk_txt = "low" if risk <= 0 else "medium" if risk <= 2 else "high"
         out.append({"date": day, "onset_local_hour": onset, "dir": round(pd_), "compass": compass(pd_),
                     "kt": round(pk, 1), "max_kt": round(max(r[1] for r in pmr), 1) if pmr else None,
