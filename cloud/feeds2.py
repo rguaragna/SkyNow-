@@ -138,7 +138,7 @@ def radar_rain(get, now):
     rng = (np.arange(ngates) + 0.5) * gate_km
     # convert each echo to position relative to the race area
     A, R = np.meshgrid(np.radians(az), rng, indexing="ij")
-    keep = np.isfinite(dbz) & (dbz >= 20) & (R <= 160)
+    keep = np.isfinite(dbz) & (dbz >= 25) & (R <= 160)
     if not keep.any():
         return {"ok": True, "time": kt_.isoformat(), "age_min": round((now - kt_).total_seconds() / 60),
                 "rain_within_40nm": False, "nearest_heavy_nm": None, "by_side": {}}
@@ -155,7 +155,7 @@ def radar_rain(get, now):
     for q, b0 in (("N", 0), ("E", 90), ("S", 180), ("W", 270)):
         m = (np.abs(((brg - b0 + 180) % 360) - 180) <= 45) & (dist <= 75)
         if m.any():
-            side[q] = {"max_dbz": round(float(z[m].max())), "rain_pct_area": round(float((z[m] >= 20).mean() * 100))}
+            side[q] = {"max_dbz": round(float(z[m].max())), "echoes": int(m.sum())}
     heavy = z >= 40
     near = dist <= 75
     nh = float(dist[heavy].min()) if heavy.any() else None
@@ -170,6 +170,10 @@ def radar_rain(get, now):
 def storm_cells(jget):
     js = jget("https://mesonet.agron.iastate.edu/api/1/nexrad_storm_attributes.json", {"radar": "AMX"})
     rows = (js or {}).get("data") or []
+    if js is None:                                     # legacy GeoJSON endpoint
+        js = jget("https://mesonet.agron.iastate.edu/geojson/nexrad_attr.geojson", {"radar": "AMX"})
+        rows = [dict(f.get("properties", {}), lat=f["geometry"]["coordinates"][1], lon=f["geometry"]["coordinates"][0])
+                for f in (js or {}).get("features", []) if f.get("geometry")]
     out = []
     for r in rows:
         try:
@@ -199,12 +203,12 @@ ASCAT_SETS = ["erdQCwindproducts4hrAscending", "erdQCwindproducts4hrDecending", 
 
 
 def ascat(jget, now):
-    best = None
+    best, why = None, []
     for ds in ASCAT_SETS:
         base = f"https://coastwatch.pfeg.noaa.gov/erddap/griddap/{ds}"
         info = jget(f"https://coastwatch.pfeg.noaa.gov/erddap/info/{ds}/index.json")
         if not info:
-            continue
+            why.append(f"{ds}: no info"); continue
         rows = info["table"]["rows"]
         vars_ = [r[1] for r in rows if r[0] == "variable"]
         u = next((v for v in vars_ if v in ("eastward_wind", "x_wind", "u_wind")), None)
@@ -212,14 +216,14 @@ def ascat(jget, now):
         dims = [r[1] for r in rows if r[0] == "dimension"]
         lonmax = next((float(r[4]) for r in rows if r[1] == "longitude" and r[2] == "actual_range"), None) if False else None
         if not u or not v:
-            continue
+            why.append(f"{ds}: vars {vars_[:8]}"); continue
         # longitude convention: try -180..180 first, then 0..360
         alt = "[(10.0)]" if "altitude" in dims else ""
         for lon0, lon1 in ((-81.5, -78.5), (278.5, 281.5)):
             q = f"{u}[(last)]{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})],{v}[(last)]{alt}[(24.5):1:(27.0)][({lon0}):1:({lon1})]"
             js = jget(f"{base}.json?{q}")
             if not js:
-                continue
+                why.append(f"{ds}: query failed lon {lon0}"); continue
             cols = js["table"]["columnNames"]
             pts = []
             for r in js["table"]["rows"]:
@@ -250,7 +254,7 @@ def ascat(jget, now):
             if best is None or (res["age_h"] or 99) < (best["age_h"] or 99):
                 best = res
             break
-    return best or {"ok": False, "why": "no ASCAT pass available"}
+    return best or {"ok": False, "why": "no ASCAT pass available", "debug": why}
 
 
 # ---------------------------------------------------------------------------- more stations (NDBC)
@@ -260,13 +264,14 @@ NDBC = {"FWYF1": "Fowey Rocks", "MLRF1": "Molasses Reef", "LKWF1": "Lake Worth",
 
 
 def ndbc(get, now):
-    st = []
-    meta = get("https://www.ndbc.noaa.gov/activestations.xml")
-    pos = {m[0]: (float(m[1]), float(m[2])) for m in re.findall(r'id="([^"]+)"\s+lat="([-\d.]+)"\s+lon="([-\d.]+)"', meta or "")}
+    st, why = [], []
+    pos = {"FWYF1": (25.591, -80.097), "MLRF1": (25.012, -80.376), "LKWF1": (26.612, -80.034), "PEGF1": (26.092, -80.109),
+           "VAKF1": (25.731, -80.162), "LONF1": (24.844, -80.864), "41122": (26.001, -80.096), "BBNF1": (25.026, -80.680),
+           "BKYF1": (25.000, -80.840)}
     for sid, name in NDBC.items():
         txt = get(f"https://www.ndbc.noaa.gov/data/realtime2/{sid}.txt")
-        if not txt or sid.upper() not in pos and sid not in pos:
-            continue
+        if not txt:
+            why.append(f"{sid}: no file"); continue
         lines = [l.split() for l in txt.splitlines() if l and not l.startswith("#")]
         for f in lines[:3]:
             try:
@@ -283,4 +288,4 @@ def ndbc(get, now):
                 break
             except (ValueError, IndexError):
                 continue
-    return {"ok": bool(st), "stations": st}
+    return {"ok": bool(st), "stations": st, "missing": why}
