@@ -84,7 +84,7 @@ details summary{cursor:pointer;color:var(--dim);min-height:32px}
 <header>
   <h1>SkyNow <span>Biscayne Bay</span></h1>
   <div class="meta"><span class="dot" id="dot"></span><span id="upd">starting...</span>
-    <button id="refresh" class="rbtn" aria-label="Refresh now">Refresh</button></div>
+    <button id="refresh" class="rbtn" aria-label="Refresh now">&#x21bb; Refresh</button></div>
 </header>
 <main>
   <div class="alert" id="alert" role="status"></div>
@@ -783,11 +783,15 @@ function render(){ if(!S) return;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
 }
+const APP_VERSION='202611300444';
+async function checkUpdate(){   // new app version published? reload into it, no need to close the app
+  try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
+    if(v&&v!==APP_VERSION&&!busy){ $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
 let busy=false;
 async function load(){ if(busy) return; busy=true; $('upd').textContent='refreshing...'; $('dot').style.background='var(--warn)';
   try{ S=await ENG.refresh(); try{localStorage.setItem('sn_last_state',JSON.stringify(S));}catch(e){} render(); }
   catch(e){ console.error(e); $('upd').textContent='refresh failed - check signal'; $('dot').style.background='var(--bad)'; }
-  busy=false; }
+  busy=false; checkUpdate(); }
 try{ const c=JSON.parse(localStorage.getItem('sn_last_state')||'null'); if(c){S=c; render(); $('upd').textContent='showing last refresh '+tm(c.collected_utc)+' - updating...';} }catch(e){}
 $('refresh').onclick=load;
 $('axis').onchange=e=>{const v=e.target.value; axisSet(v===''?null:+v); if(S) race();};
