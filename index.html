@@ -707,7 +707,7 @@ function sat(){
   const rw=c.radar_wind||{}, rr=c.radar_rain||{}, sc=(c.storm_cells||{}).cells||[], as=c.ascat||{};
   if(rw.ok&&rw.levels&&rw.levels.length) L.push(`<p style="margin:8px 0"><b>Miami radar wind above the bay:</b> ${rw.levels.map(l=>`${l.height_ft.toLocaleString()} ft ${f0(l.kt)} kt ${esc(l.compass)}`).join(' · ')}<br><span class="small">measured by Doppler, ${f0(ageM(rw.time))} min old</span></p>`);
   else if(rw.why) L.push(`<p class="small" style="margin:8px 0">Radar wind: ${esc(rw.why)}</p>`);
-  if(rr.ok) L.push(`<p style="margin:0 0 8px"><b>Radar rain:</b> ${rr.rain_within_40nm?`echoes within 40 nm, strongest ${f0(rr.max_dbz_40nm)} dBZ${rr.overhead_dbz?` · over the bay now ${f0(rr.overhead_dbz)} dBZ`:''}`:'<span class="good">none within 40 nm</span>'}${rr.nearest_heavy_nm!=null?`<br><span class="warnline"><b>Heavy rain ${f1(rr.nearest_heavy_nm)} nm ${esc(rr.nearest_heavy_from)}</b></span>`:''}<br><span class="small">light rain ≈ 25–35 dBZ, heavy ≥ 40, storms ≥ 50</span></p>`);
+  if(rr.ok) L.push(`<p style="margin:0 0 8px"><b>Rain (clutter-filtered radar):</b> ${rr.rain_within_40nm?`rain within 40 nm, heaviest ${f1(rr.max_in_h_40nm)} in/h${rr.overhead_in_h>0?` · over the bay now ${f1(rr.overhead_in_h)} in/h`:''}`:'<span class="good">none within 40 nm</span>'}${rr.nearest_heavy_nm!=null?`<br><span class="warnline"><b>Heavy rain ${f1(rr.nearest_heavy_nm)} nm ${esc(rr.nearest_heavy_from)}</b> (${rr.heavy_area_km2} km²)</span>`:''}<br><span class="small">NOAA MRMS rain rate, ${f0(ageM(rr.time))} min old · heavy = 0.3 in/h or more · buildings and other false echoes removed</span></p>`);
   const sc2=sc.filter(x=>x.dist_nm<=60); if(sc2.length) L.push(`<p style="margin:0 0 8px"><b>Storm cells:</b> ${sc2.slice(0,4).map(x=>`${f0(x.dist_nm)} nm ${esc(x.from)} (${f0(x.max_dbz)} dBZ${x.eta_min?`, <b>reaches us ~${f0(x.eta_min)} min</b>`:''})`).join(' · ')}</p>`);
   if(as.ok&&as.nearest) L.push(`<p style="margin:0 0 8px"><b>Ocean wind measured by satellite (EUMETSAT MetOp):</b> ${f0(as.nearest.kt)} kt ${esc(as.nearest.compass)} off Miami, Atlantic ${as.atlantic_upwind?f0(as.atlantic_upwind.kt)+' kt '+esc(as.atlantic_upwind.compass):'--'}<br><span class="small">last pass ${f0(as.age_h)} h ago — background only, passes are hours apart</span></p>`);
   const nd=((c.ndbc||{}).stations||[]).filter(x=>x.id!=='VAKF1'); if(nd.length) L.push(`<p style="margin:0 0 8px"><b>Extra stations:</b> ${nd.map(x=>`${esc(x.name)} ${f0(x.kt)} kt ${cmp(x.dir)}`).join(' · ')} <span class="small">(NDBC, used for puffs)</span></p>`);
@@ -801,7 +801,7 @@ function render(){ if(!S) return;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
 }
-const APP_VERSION='202611302245';
+const APP_VERSION='202611302337';
 async function checkUpdate(){   // new app version published? reload into it, no need to close the app
   try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
     if(v&&v!==APP_VERSION&&!busy){ let tried=null; try{tried=sessionStorage.getItem('sn_tried');}catch(e){} if(tried===v) return; try{sessionStorage.setItem('sn_tried',v);}catch(e){} $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }

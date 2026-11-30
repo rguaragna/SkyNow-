@@ -293,3 +293,76 @@ def ndbc(get, now):
             except (ValueError, IndexError):
                 continue
     return {"ok": bool(st), "stations": st, "missing": why}
+
+
+# ---------------------------------------------------------------------------- QC'd rain (MRMS: clutter removed)
+def mrms_rain(get, now):
+    """Surface rain rate from NOAA MRMS (quality-controlled: ground clutter such as downtown towers removed).
+    heavy = 0.3 in/h (7.6 mm/h) or more."""
+    import eccodes, gzip, tempfile, os as _os
+    prod = "PrecipRate_00.00"
+    keys = []
+    for back in (0, 1):
+        d = now - timedelta(days=back)
+        xml = get("https://noaa-mrms-pds.s3.amazonaws.com/", {"list-type": "2", "prefix": f"CONUS/{prod}/{d:%Y%m%d}/"})
+        keys += re.findall(r"<Key>([^<]+)</Key>", xml or "")
+    keys = sorted(k for k in keys if k.endswith(".grib2.gz"))
+    if not keys:
+        return {"ok": False, "why": "no recent MRMS rain-rate file"}
+    key = keys[-1]
+    m = re.search(r"_(\d{8})-(\d{6})", key)
+    kt_ = datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=timezone.utc)
+    raw = get(f"https://noaa-mrms-pds.s3.amazonaws.com/{key}", binary=True, timeout=60)
+    if not raw:
+        return {"ok": False, "why": "MRMS download failed"}
+    with tempfile.NamedTemporaryFile(suffix=".grb2", delete=False) as tf:
+        tf.write(gzip.decompress(raw)); path = tf.name
+    try:
+        with open(path, "rb") as fh:
+            gid = eccodes.codes_grib_new_from_file(fh)
+            ni, nj = eccodes.codes_get(gid, "Ni"), eccodes.codes_get(gid, "Nj")
+            la1 = eccodes.codes_get(gid, "latitudeOfFirstGridPointInDegrees")
+            lo1 = eccodes.codes_get(gid, "longitudeOfFirstGridPointInDegrees")
+            di = eccodes.codes_get(gid, "iDirectionIncrementInDegrees")
+            dj = eccodes.codes_get(gid, "jDirectionIncrementInDegrees")
+            jpos = eccodes.codes_get(gid, "jScansPositively")
+            vals = eccodes.codes_get_values(gid).reshape(nj, ni)
+            eccodes.codes_release(gid)
+    finally:
+        _os.unlink(path)
+    lo1 = lo1 - 360 if lo1 > 180 else lo1
+    lat = la1 + (np.arange(nj) * dj if jpos else -np.arange(nj) * dj)
+    lon = lo1 + np.arange(ni) * di
+    yi = np.where(np.abs(lat - SPOT[0]) <= 1.4)[0]
+    xi = np.where(np.abs(lon - SPOT[1]) <= 1.5)[0]
+    sub = vals[np.ix_(yi, xi)]
+    sub = np.where(sub < 0, np.nan, sub)                     # -3 = no coverage
+    LA, LO = np.meshgrid(lat[yi], lon[xi], indexing="ij")
+    dy = (LA - SPOT[0]) * 111.32
+    dx = (LO - SPOT[1]) * 111.32 * math.cos(math.radians(SPOT[0]))
+    dist = np.hypot(dx, dy)
+    brg = (np.degrees(np.arctan2(dx, dy)) + 360) % 360
+    rain = np.isfinite(sub) & (sub >= 0.5)
+    heavy = np.isfinite(sub) & (sub >= 7.6)
+    near = dist <= 75
+    out = {"ok": True, "source": "NOAA MRMS rain rate (clutter-filtered)", "time": kt_.isoformat(),
+           "age_min": round((now - kt_).total_seconds() / 60),
+           "overhead_in_h": round(float(np.nanmax(np.where(dist <= 3, sub, np.nan))) / 25.4, 2) if (dist <= 3).any() and np.isfinite(sub[dist <= 3]).any() else 0.0,
+           "rain_within_40nm": bool((rain & near).any()),
+           "max_in_h_40nm": round(float(np.nanmax(np.where(near, sub, np.nan))) / 25.4, 2) if np.isfinite(np.where(near, sub, np.nan)).any() else 0.0}
+    # heavy cells: need a real area (>= 4 km^2 of heavy rain), not a single pixel
+    hv = heavy & (dist <= 75)
+    if hv.sum() >= 4:
+        i = np.argmin(np.where(hv, dist, 1e9))
+        out["nearest_heavy_nm"] = round(float(dist.flat[i]) * 0.54, 1)
+        out["nearest_heavy_from"] = compass(float(brg.flat[i]))
+        out["heavy_area_km2"] = int(hv.sum())
+    else:
+        out["nearest_heavy_nm"] = None
+    side = {}
+    for q, b0 in (("N", 0), ("E", 90), ("S", 180), ("W", 270)):
+        msk = (np.abs(((brg - b0 + 180) % 360) - 180) <= 45) & near & np.isfinite(sub)
+        if msk.any():
+            side[q] = {"max_in_h": round(float(np.nanmax(sub[msk])) / 25.4, 2), "rain_area_km2": int((rain & msk).sum())}
+    out["by_side"] = side
+    return out

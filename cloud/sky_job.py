@@ -527,8 +527,9 @@ def check_alerts(vk, air, sky, sb):
         # sea breeze arriving: offshore/along-shore an hour ago, onshore now, and air cooling
         if 9 <= hl <= 18:
             old = [r for r in vk if 50 <= (nw["t"] - r["t"]).total_seconds() / 60 <= 90 and r["dir"] is not None]
-            if old and nw["dir"] is not None and 60 <= nw["dir"] <= 170 and not (60 <= old[0]["dir"] <= 170):
-                cooled = (air[-1][1] - air[0][1]) if len(air) >= 2 else 0
+            cooled = (air[-1][1] - air[0][1]) if len(air) >= 2 else 0
+            if old and nw["dir"] is not None and 60 <= nw["dir"] <= 160 and not (45 <= old[0]["dir"] <= 175) \
+                    and abs(angd(nw["dir"], old[0]["dir"])) >= 35 and (nw["kt"] - old[0]["kt"] >= 2 or cooled <= -1):
                 fire("seabreeze", "Sea breeze arriving", f"Wind turned {compass(old[0]['dir'])} -> {compass(nw['dir'])} "
                      f"{nw['kt']:.0f} kt{f', air {cooled:+.1f}F' if cooled else ''}", "ocean", minutes=240)
     lt = (sky or {}).get("lightning") or {}
@@ -542,9 +543,10 @@ def check_alerts(vk, air, sky, sb):
             fire("storm_west", "Storms building to the west", f"{west} lightning flashes to the W/SW/NW within 80 nm in "
                  f"{lt['minutes']} min - watch for outflow / big shift", "cloud_with_lightning", "high", minutes=90)
     rr = (sky or {}).get("radar_rain") or {}
-    if rr.get("ok") and rr.get("nearest_heavy_nm") is not None and rr["nearest_heavy_nm"] <= 12:
+    if rr.get("ok") and rr.get("nearest_heavy_nm") is not None and rr["nearest_heavy_nm"] <= 12 and (rr.get("age_min") or 99) <= 20:
         fire("rain", f"Heavy rain {rr['nearest_heavy_nm']} nm {rr.get('nearest_heavy_from', '')}",
-             "Miami radar shows a heavy cell close to the bay - expect a big puff/shift ahead of it, then a hole", "umbrella", "high", minutes=45)
+             f"{rr.get('heavy_area_km2')} km2 of heavy rain (0.3+ in/h, clutter-filtered radar) near the bay - expect a big puff/shift ahead of it, then a hole",
+             "umbrella", "high", minutes=45)
     for c in ((sky or {}).get("storm_cells") or {}).get("cells", []):
         if c.get("eta_min") and c["eta_min"] <= 45 and (c.get("max_dbz") or 0) >= 45:
             fire("cell", f"Storm cell reaching the bay in ~{c['eta_min']} min", f"{c['dist_nm']} nm {c['from']}, {c['max_dbz']} dBZ, "
@@ -578,7 +580,7 @@ def main():
         except Exception as ex:                                      # one feed must not kill the rest
             sky[name] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:160]}
     import feeds2
-    for name, fn in (("radar_wind", lambda: feeds2.radar_wind(get, NOW)), ("radar_rain", lambda: feeds2.radar_rain(get, NOW)),
+    for name, fn in (("radar_wind", lambda: feeds2.radar_wind(get, NOW)), ("radar_rain", lambda: feeds2.mrms_rain(get, NOW)),
                      ("storm_cells", lambda: feeds2.storm_cells(jget)), ("ndbc", lambda: feeds2.ndbc(get, NOW))):
         try:
             sky[name] = fn()
