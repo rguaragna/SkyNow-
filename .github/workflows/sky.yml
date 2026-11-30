@@ -1,0 +1,46 @@
+name: skynow-cloud
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths: ["cloud/**", ".github/workflows/sky.yml"]
+permissions:
+  contents: write
+concurrency:
+  group: skynow-cloud
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: cloud/requirements.txt
+      - run: pip install -r cloud/requirements.txt
+      - name: previous data
+        run: |
+          mkdir -p out
+          if git fetch -q --depth=1 origin data; then git --work-tree=out checkout FETCH_HEAD -- . ; git reset -q; fi
+          ls out
+      - name: run
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python -u cloud/sky_job.py out
+      - name: publish to data branch (one commit, no history)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          rm -rf .git
+          git init -q -b data
+          git config user.name "skynow-bot"
+          git config user.email "skynow-bot@users.noreply.github.com"
+          git add -A
+          git commit -q -m "data $(date -u +%FT%H%MZ)"
+          git push -q -f "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" data
