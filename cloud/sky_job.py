@@ -584,6 +584,11 @@ def main():
             sky[name] = fn()
         except Exception as ex:
             sky[name] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:200]}
+    try:
+        import predictor
+        sky["learned"] = predictor.live(get, NOW)
+    except Exception as ex:
+        sky["learned"] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:200]}
     old = load("sky.json", {}).get("ascat")                       # ASCAT passes are hours apart: refresh every 30 min
     if old and old.get("ok") and (old.get("age_h") or 99) < 12 and (NOW - datetime.fromisoformat(old.get("checked", "2000-01-01T00:00:00+00:00"))).total_seconds() < 1800:
         sky["ascat"] = old

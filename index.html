@@ -569,9 +569,13 @@ function hero(){
   $('m-status').innerHTML=`<span class="${cls}">${esc(m.status||'unavailable')}</span> <span class="small">${m.obs_utc?'at '+tm(m.obs_utc)+(m.age_min!=null?` (${Math.floor(m.age_min)} min ago)`:''):''}</span>`;
   if(e){ $('e-kt').textContent=f1(e.kt); $('e-dir').textContent=`${f0(e.dir)}° ${cmp(e.dir)}${sk.dir_pm?' ±'+f0(sk.dir_pm)+'°':''}`;
     $('e-from').textContent=`blend of ${e.n} nearby stations${e.gust?`, gusts to ${f0(e.gust)} kt`:''}`;}
-  const np=sk.cloud_puffs;
-  $('nextpuff').innerHTML=np?`<span class="k-PUFF" style="font-weight:600">Next puffs from ~${f0(np.next_dir)}° ${cmp(np.next_dir)}</span> <span class="small">(${np.shift>0?'veer':'back'} ${f0(Math.abs(np.shift))}° &middot; cloud-level wind from ${f0(np.cloud_dir)}° at ${f0(np.cloud_kt)} kt (${esc(np.src_steer||'model')}), ${f0((np.cloudy||0)*100)}% cloud upwind (${esc(np.src_cloud||'model')}))</span>`
-    :'<span class="small">Next-puff direction appears when there is low cloud upwind (25%+).</span>';
+  const L=((S.cloud||{}).sky||{}).learned;
+  if(L&&L.ok&&L.kt_now!=null&&L.dir_now!=null&&ageM(L.time)<=45){
+    const sp=L.dkt18, d18=L.ddir18, d30=L.ddir30, pf=L.puff18, k18=L.kt_now+sp.value, dd=d18.value, nd=(L.dir_now+dd+360)%360;
+    const pct=v=>(v>0?'+':'')+Math.round(v*100)+'%';
+    $('nextpuff').innerHTML=`<span class="k-PUFF" style="font-weight:600">Next 18 min: ${f1(k18)} kt (${sp.value>=0?'+':''}${f1(sp.value)})${d18.reliable?`, ${f0(nd)}° ${cmp(nd)} (${dd>=0?'veer':'back'} ${f0(Math.abs(dd))}°)`:', direction: no reliable call'}, puff chance ${f0(pf.value*100)}%</span>
+      <span class="small">(normal ${f0(pf.base_rate*100)}% for ${esc(L.sector)} · learned ${esc(L.sector)} formula, beats "no change" by ${pct(sp.skill)} speed${d18.reliable?`, ${pct(d18.skill)} direction`:''} on 6 months it never saw)</span>`;
+  } else $('nextpuff').innerHTML='<span class="small">Learned forecast not available this cycle.</span>';
   const al=S.alerts||[]; $('alert').style.display=al.length?'block':'none'; $('alert').textContent=al.map(a=>`${a.text} (${tm(a.utc)})`).join(' • ');
 }
 
@@ -764,7 +768,7 @@ function race(){
   if(sk.trend&&sk.trend.dir_change){const v=sk.trend.dir_change*(30/sk.trend.minutes)*0.6; exp+=v; parts.push(`trend ${v>0?'+':''}${f0(v)}°`);}
   const F=(S.forecast_vk||{}).rows||[], OFF=(S.forecast_vk||{}).off||'-05:00', nowi=F.findIndex(r=>new Date(r.t+':00'+OFF)>=Date.now()-1800e3);
   if(nowi>=0&&F[nowi+2]&&F[nowi].dir!=null&&F[nowi+2].dir!=null){const v=ang(F[nowi+2].dir,F[nowi].dir)/4; exp+=v; parts.push(`forecast ${v>0?'+':''}${f0(v)}°`);}
-  if(sk.cloud_puffs){const v=sk.cloud_puffs.shift*0.5; exp+=v; parts.push(`clouds ${v>0?'+':''}${f0(v)}° (${esc(sk.cloud_puffs.src_steer)})`);}
+  const LL=((S.cloud||{}).sky||{}).learned; if(LL&&LL.ok&&LL.ddir30&&LL.ddir30.reliable){const v=LL.ddir30.value; exp+=v; parts.push(`learned ${esc(LL.sector)} formula ${v>0?'+':''}${f0(v)}°`);}
   const pf=(sk.puffs||[]).filter(p=>p.eta_min<=30&&p.kind!=='LULL'); let pr=0,pl=0; pf.forEach(p=>{const w=Math.max(0,p.arrive_dkt||0)+(p.kind==='SHIFT'?1:0); if((p.side_km||0)>0) pr+=w; else pl+=w;});
   const side=exp>4?'RIGHT':exp<-4?'LEFT':null;
   const lineAng=ang(now,axis), adv=100*Math.sin(Math.abs(lineAng)*Math.PI/180);
@@ -797,7 +801,7 @@ function render(){ if(!S) return;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
 }
-const APP_VERSION='202611300502';
+const APP_VERSION='202611302245';
 async function checkUpdate(){   // new app version published? reload into it, no need to close the app
   try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
     if(v&&v!==APP_VERSION&&!busy){ let tried=null; try{tried=sessionStorage.getItem('sn_tried');}catch(e){} if(tried===v) return; try{sessionStorage.setItem('sn_tried',v);}catch(e){} $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
