@@ -510,7 +510,7 @@ function hero(){
   $('m-dir').textContent=m.dir==null?'':`${m.dir}° ${m.compass||''}`;
   $('m-gust').textContent=m.gust==null?'':`gust ${f1(m.gust)} kt`;
   const cls=m.status==='live'?'status-live':m.status==='last measured'?'status-last':'status-na';
-  $('m-status').innerHTML=`<span class="${cls}">${esc(m.status||'unavailable')}</span> <span class="small">${m.obs_utc?'at '+tm(m.obs_utc)+(m.age_min!=null?` (${Math.round(m.age_min)} min ago)`:''):''}</span>`;
+  $('m-status').innerHTML=`<span class="${cls}">${esc(m.status||'unavailable')}</span> <span class="small">${m.obs_utc?'at '+tm(m.obs_utc)+(m.age_min!=null?` (${Math.floor(m.age_min)} min ago)`:''):''}</span>`;
   if(e){ $('e-kt').textContent=f1(e.kt); $('e-dir').textContent=`${f0(e.dir)}° ${cmp(e.dir)}${sk.dir_pm?' ±'+f0(sk.dir_pm)+'°':''}`;
     $('e-from').textContent=`blend of ${e.n} nearby stations${e.gust?`, gusts to ${f0(e.gust)} kt`:''}`;}
   const np=sk.cloud_puffs;
