@@ -53,6 +53,9 @@ ul.list li{padding:8px 0;border-top:1px solid var(--line);display:grid;grid-temp
 .meter i{display:block;height:100%;background:linear-gradient(90deg,var(--bad),var(--warn),var(--ok))}
 .fig{position:relative;height:220px}.fig svg{position:absolute;inset:0;width:100%;height:100%}
 .rbtn{font:600 14px Barlow,system-ui,sans-serif;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:8px 14px;min-height:40px;margin-left:8px;cursor:pointer}
+.day{border-top:1px solid var(--line)}.day summary{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;padding:10px 0;min-height:44px;color:var(--ink);list-style:none}
+.day summary::-webkit-details-marker{display:none}.dname{font-weight:600;min-width:6.5em}.dwind{font-size:22px;font-weight:700}.dcmp{font-weight:600;min-width:2.6em}
+.dbody{padding:0 0 12px;display:grid;gap:6px}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
 .tabs button{font:600 15px Barlow,system-ui,sans-serif;color:var(--ink);background:var(--bg2);border:1px solid var(--line);border-radius:999px;padding:9px 14px;min-height:44px;cursor:pointer}
 .tabs button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
@@ -583,14 +586,29 @@ function forecast(){
     $('fc').innerHTML=`<div class="scroll"><div class="strip">${nx.map(r=>`<div class="hr"><div>${new Date(r.t+':00'+OFF).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}</div>${arrow(r.dir)}<span class="num">${f0(r.kt)}</span><div>g${f0(r.gust)}</div><div class="small">${cmp(r.dir)}</div><div class="small">${r.chg==null?'':(r.chg>0?'+':'')+f1(r.chg)}</div></div>`).join('')}</div></div>
       <div class="small">Hourly at ${loc==='vk'?'Virginia Key':'Miami Intl'}: arrow = where the wind blows to, big number = knots, g = gust, bottom = change from the hour before. Issued ${tm(F.issued_utc)}.</div>`;
   } else {
+    const RATE={ENE:['steady, organized puffs','good'],NE:['steady, high-pressure air','good'],NNE:['steady','good'],N:['post-frontal, gusty early','ok'],
+      E:['trade wind, patchy puffs under clouds','ok'],ESE:['sails differently from E','ok'],SE:['sea breeze / tropical, afternoon build','ok'],SSE:['moist, showers possible','ok'],
+      S:['ahead of a front, can be gusty','ok'],SSW:['shifty, off the land','poor'],SW:['pre-frontal, shifty','poor'],WSW:['shifty, off the land','poor'],
+      W:['offshore over the city: holes, shifty','poor'],WNW:['offshore: shifty near shore','poor'],NW:['offshore / front: very shifty','poor'],NNW:['HORRIBLE: off the land, unpredictable','bad']};
+    const COL={good:'var(--ok)',ok:'var(--ink)',poor:'var(--warn)',bad:'var(--bad)'};
+    const vmean=rs=>{const u=rs.reduce((a,r)=>a+(r.kt||0)*Math.sin((r.dir||0)*Math.PI/180),0),v=rs.reduce((a,r)=>a+(r.kt||0)*Math.cos((r.dir||0)*Math.PI/180),0);return (Math.atan2(u,v)*180/Math.PI+360)%360;};
     const days={}; rows.forEach(r=>{const k=r.t.slice(0,10);(days[k]=days[k]||[]).push(r);});
-    const body=Object.entries(days).map(([k,rs])=>{const day=rs.filter(r=>{const h=+r.t.slice(11,13);return h>=9&&h<=18;}); const use=day.length?day:rs;
-      const ks=use.map(r=>r.kt).filter(v=>v!=null), u=use.reduce((a,r)=>a+(r.kt||0)*Math.sin((r.dir||0)*Math.PI/180),0), v=use.reduce((a,r)=>a+(r.kt||0)*Math.cos((r.dir||0)*Math.PI/180),0);
-      const pd=(Math.atan2(u,v)*180/Math.PI+360)%360, gmax=Math.max(...use.map(r=>r.gust||0)), rain=Math.max(...rs.map(r=>r.rain_pct||0));
+    const cards=Object.entries(days).map(([k,rs],di)=>{const hr=r=>+r.t.slice(11,13), use=rs.filter(r=>hr(r)>=9&&hr(r)<=18&&r.kt!=null); if(!use.length) return '';
+      const ks=use.map(r=>r.kt), pd=vmean(use), name=cmp(pd), [note,grade]=RATE[name]||['',''], gmax=Math.max(...use.map(r=>r.gust||0)), rain=Math.max(...rs.map(r=>r.rain_pct||0));
+      const am=use.filter(r=>hr(r)<=11), pm=use.filter(r=>hr(r)>=14&&hr(r)<=17), swing=am.length&&pm.length?((vmean(pm)-vmean(am)+540)%360)-180:0;
+      let best=null; for(let i=0;i+3<=use.length;i++){const w=use.slice(i,i+3), m=w.reduce((a,r)=>a+r.kt,0)/3, gf=w.reduce((a,r)=>a+((r.gust||r.kt)/Math.max(r.kt,3)),0)/3,
+        dv=Math.max(...w.map(r=>Math.abs(((r.dir-w[0].dir+540)%360)-180))), rp=Math.max(...w.map(r=>r.rain_pct||0));
+        const sc=-Math.abs(m-12)-Math.max(0,gf-1.4)*10-dv/10-rp/25-(m<6?5:0); if(!best||sc>best.sc) best={sc,i,m,dir:vmean(w)};}
+      const bw=best?`${new Date(k+'T'+use[best.i].t.slice(11,16)+':00'+OFF).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}–${new Date(+new Date(k+'T'+use[best.i].t.slice(11,16)+':00'+OFF)+3*3600e3).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}, ~${f0(best.m)} kt ${cmp(best.dir)}`:'';
+      const conf=di<3?'high':di<6?'medium':'low';
       const lbl=new Date(k+'T12:00:00'+OFF).toLocaleDateString('en-US',{timeZone:TZ,weekday:'short',month:'short',day:'numeric'});
-      return `<tr><td>${lbl}</td><td>${f0(Math.min(...ks))}–${f0(Math.max(...ks))}</td><td>${f0(gmax)}</td><td>${arrow(pd,18)} ${cmp(pd)}</td><td>${f0(rain)}%</td></tr>`;}).join('');
-    $('fc').innerHTML=`<div class="scroll"><table><thead><tr><th>Day</th><th>Wind kt (9am–6pm)</th><th>Gust</th><th>Mostly from</th><th>Rain</th></tr></thead><tbody>${body}</tbody></table></div>
-      <div class="small">Daytime racing hours. Days 7–10 are low confidence. Issued ${tm(F.issued_utc)}.</div>`;
+      const hours=rs.filter(r=>hr(r)>=7&&hr(r)<=19);
+      return `<details class="day"><summary><span class="dname">${lbl}</span><span class="dwind num">${f0(Math.min(...ks))}–${f0(Math.max(...ks))} kt</span>${arrow(pd,22)}<span class="dcmp">${name}</span><span class="small">g${f0(gmax)} · rain ${f0(rain)}%</span></summary>
+        <div class="dbody"><div style="color:${COL[grade]||'var(--ink)'}"><b>${name}:</b> ${esc(note)}</div>
+        ${Math.abs(swing)>=20?`<div class="small">Wind ${swing>0?'veers':'backs'} ~${f0(Math.abs(swing))}° from morning to afternoon${swing>0&&pd>60&&pd<160?' (sea breeze filling in)':''}</div>`:''}
+        ${bw?`<div><b>Best racing window:</b> ${bw}</div>`:''}<div class="small">Confidence: ${conf}</div>
+        <div class="scroll"><div class="strip">${hours.map(r=>`<div class="hr"><div>${new Date(r.t+':00'+OFF).toLocaleTimeString('en-US',{timeZone:TZ,hour:'numeric'})}</div>${arrow(r.dir)}<span class="num">${f0(r.kt)}</span><div>g${f0(r.gust)}</div><div class="small">${cmp(r.dir)}</div></div>`).join('')}</div></div></div></details>`;}).join('');
+    $('fc').innerHTML=cards+`<div class="small">Daytime racing hours (9am–6pm). Tap a day for hour-by-hour, regime and best window. Issued ${tm(F.issued_utc)}.</div>`;
   }
 }
 
