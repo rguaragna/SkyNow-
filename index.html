@@ -786,7 +786,7 @@ function render(){ if(!S) return;
 const APP_VERSION='202611300444';
 async function checkUpdate(){   // new app version published? reload into it, no need to close the app
   try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
-    if(v&&v!==APP_VERSION&&!busy){ $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
+    if(v&&v!==APP_VERSION&&!busy){ let tried=null; try{tried=sessionStorage.getItem('sn_tried');}catch(e){} if(tried===v) return; try{sessionStorage.setItem('sn_tried',v);}catch(e){} $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
 let busy=false;
 async function load(){ if(busy) return; busy=true; $('upd').textContent='refreshing...'; $('dot').style.background='var(--warn)';
   try{ S=await ENG.refresh(); try{localStorage.setItem('sn_last_state',JSON.stringify(S));}catch(e){} render(); }
