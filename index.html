@@ -575,7 +575,7 @@ function hero(){
     const pct=v=>(v>0?'+':'')+Math.round(v*100)+'%';
     $('nextpuff').innerHTML=`<span class="k-PUFF" style="font-weight:600">Next 18 min: ${f1(k18)} kt (${sp.value>=0?'+':''}${f1(sp.value)})${d18.reliable?`, ${f0(nd)}° ${cmp(nd)} (${dd>=0?'veer':'back'} ${f0(Math.abs(dd))}°)`:', direction: no reliable call'}, puff chance ${f0(pf.value*100)}%</span>
       <span class="small">(normal ${f0(pf.base_rate*100)}% for ${esc(L.sector)} · learned ${esc(L.sector)} formula, beats "no change" by ${pct(sp.skill)} speed${d18.reliable?`, ${pct(d18.skill)} direction`:''} on 6 months it never saw)</span>`;
-  } else $('nextpuff').innerHTML='<span class="small">Learned forecast not available this cycle.</span>';
+  } else $('nextpuff').innerHTML=`<span class="small">${L&&L.kt_now!=null&&L.kt_now<3?`Wind under 3 kt (${f1(L.kt_now)} kt): too light for a puff forecast.`:'Learned forecast not available this cycle.'}</span>`;
   const al=S.alerts||[]; $('alert').style.display=al.length?'block':'none'; $('alert').textContent=al.map(a=>`${a.text} (${tm(a.utc)})`).join(' • ');
 }
 
@@ -801,7 +801,7 @@ function render(){ if(!S) return;
   $('upd').textContent=age==null?'waiting for first data...':`updated ${tm(S.collected_utc)} · refreshes every ${S.refresh_min||10} min`;
   $('dot').style.background=age!=null&&age<15?'var(--ok)':age!=null&&age<40?'var(--warn)':'var(--bad)';
 }
-const APP_VERSION='202611302337';
+const APP_VERSION='202611302338';
 async function checkUpdate(){   // new app version published? reload into it, no need to close the app
   try{ const r=await fetch('version.txt?t='+Date.now(),{cache:'no-store'}); if(!r.ok) return; const v=(await r.text()).trim();
     if(v&&v!==APP_VERSION&&!busy){ let tried=null; try{tried=sessionStorage.getItem('sn_tried');}catch(e){} if(tried===v) return; try{sessionStorage.setItem('sn_tried',v);}catch(e){} $('upd').textContent='installing update...'; location.replace(location.pathname+'?v='+v); } }catch(e){} }
