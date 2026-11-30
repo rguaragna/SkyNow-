@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import requests
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 OUT = sys.argv[1] if len(sys.argv) > 1 else "out"
 os.makedirs(OUT, exist_ok=True)
@@ -567,6 +568,22 @@ def main():
             sky[name] = fn()
         except Exception as ex:                                      # one feed must not kill the rest
             sky[name] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:160]}
+    import feeds2
+    for name, fn in (("radar_wind", lambda: feeds2.radar_wind(get, NOW)), ("radar_rain", lambda: feeds2.radar_rain(get, NOW)),
+                     ("storm_cells", lambda: feeds2.storm_cells(jget)), ("ndbc", lambda: feeds2.ndbc(get, NOW))):
+        try:
+            sky[name] = fn()
+        except Exception as ex:
+            sky[name] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:200]}
+    old = load("sky.json", {}).get("ascat")                       # ASCAT passes are hours apart: refresh every 30 min
+    if old and old.get("ok") and (NOW - datetime.fromisoformat(old.get("checked", "2000-01-01T00:00:00+00:00"))).total_seconds() < 1800:
+        sky["ascat"] = old
+    else:
+        try:
+            sky["ascat"] = feeds2.ascat(jget, NOW)
+        except Exception as ex:
+            sky["ascat"] = {"ok": False, "why": f"{type(ex).__name__}: {ex}"[:200]}
+        sky["ascat"]["checked"] = NOW.isoformat()
     save("sky.json", sky)
     # self-correction: rebuild once a day
     bias = load("bias.json", None)
@@ -592,8 +609,7 @@ def main():
     save("alerts.json", {"built_utc": NOW.isoformat(), "push_enabled": bool(NTFY), "recent": recent})
     state.update(last_run=NOW.isoformat(), took_s=round(time.time() - t0, 1))
     save("job_state.json", state)
-    print(json.dumps({k: (v if not isinstance(v, dict) else {kk: vv for kk, vv in v.items() if kk in ("ok", "why", "kt", "dir", "n", "age_min", "flashes_150km", "flashes_40km", "upwind_mean")})
-                      for k, v in sky.items()}, default=str))
+    print(json.dumps(sky, default=str)[:6000])
     print("bias cells:", len((bias or {}).get("table", {})), "| sea-breeze days:", len((sb or {}).get("days", [])),
           "| alerts:", len(recent), "| took", state["took_s"], "s")
 

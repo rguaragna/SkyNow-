@@ -1,3 +1,4 @@
 requests
 numpy
 h5py
+metpy
